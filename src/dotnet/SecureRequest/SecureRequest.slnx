@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="SecureRequest.Tests/SecureRequest.Tests.csproj" />
+  <Project Path="SecureRequest/SecureRequest.csproj" />
+</Solution>

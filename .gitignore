@@ -1,0 +1,16 @@
+**/bin/
+**/obj/
+.vs/
+.idea/
+.vscode/
+.DS_Store
+*.user
+*.suo
+*.log
+.env
+.env.*
+!.env.example
+node_modules/
+vendor/
+dist/
+build/
