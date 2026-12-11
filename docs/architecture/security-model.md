@@ -1,41 +1,246 @@
-
 # Modelo de segurança
 
-## Proteções pretendidas
+## 1. Objetivo
 
-- Confidencialidade do conteúdo protegido.
-- Integridade e autenticidade criptográfica dos dados protegidos e dos metadados incluídos na autenticação.
-- Validação temporal das mensagens.
-- Rejeição de reutilização de `requestId`, desde que exista armazenamento atômico compartilhado quando necessário.
-- Seleção explícita de chave por identificador, sem tentativa sequencial de chaves.
+Este documento descreve as propriedades de segurança pretendidas pelo SecureRequest, os mecanismos utilizados para alcançá-las e as limitações que devem ser consideradas pelas aplicações que utilizam o protocolo.
 
-## Limitações e responsabilidades
+O SecureRequest foi projetado para proteger mensagens trocadas entre aplicações, independentemente da linguagem de programação ou do framework HTTP utilizado.
 
-- HTTPS continua obrigatório.
-- Uma chave simétrica embutida em um cliente pode ser extraída. Ofuscação não transforma um segredo distribuído em segredo confiável.
-- JavaScript executado no navegador não consegue proteger um segredo compartilhado contra o próprio usuário ou contra código executado no ambiente.
-- Metadados declarados pelo cliente não provam identidade, integridade ou legitimidade do dispositivo.
-- Replay protection não impede que quem capturou uma mensagem válida consiga submetê-la primeiro.
-- Expiração, criptografia e replay protection não substituem autenticação, autorização, validação de entrada ou controles de negócio.
-- Falhas no armazenamento de replay devem ser tratadas como falhas operacionais; não se deve ignorá-las silenciosamente.
+A segurança depende da combinação entre criptografia, gerenciamento de chaves, validação temporal, proteção contra replay e controles implementados pela aplicação.
 
-## AES-256-GCM
+## 2. Proteções pretendidas
 
-O perfil AES-256-GCM exige:
-- chave de 32 bytes;
-- nonce de 12 bytes;
-- tag de autenticação de 16 bytes.
+O SecureRequest busca oferecer:
 
-Esses requisitos pertencem ao algoritmo, não são limites universais para todos os provedores. Nonces não podem se repetir sob a mesma chave.
+- **Confidencialidade:** proteção do conteúdo criptografado contra leitura por terceiros sem acesso à chave.
+- **Integridade criptográfica:** detecção de alterações nos dados protegidos.
+- **Autenticidade criptográfica:** verificação de que os dados autenticados foram produzidos por alguém que possui o material criptográfico apropriado.
+- **Validação temporal:** rejeição de mensagens fora dos limites de validade configurados.
+- **Proteção contra replay:** rejeição de reutilização de `requestId`, desde que exista armazenamento atômico adequado ao ambiente de execução.
+- **Seleção explícita de chave:** identificação da chave por meio de `keyId`, sem tentativa sequencial de chaves.
 
-## AAD
+A autenticidade criptográfica não equivale à identidade de uma pessoa, usuário ou dispositivo. Ela demonstra apenas que a mensagem passou pela validação criptográfica correspondente à chave utilizada.
 
-Quando o perfil utiliza AAD, os campos externos definidos pelo protocolo devem ser autenticados por uma representação canônica idêntica em todas as linguagens. Alterar `keyId`, versão ou nomes de componentes autenticados deve fazer a validação criptográfica falhar.
+## 3. Limitações e responsabilidades
 
-## Proteção contra replay
+### 3.1. Transporte seguro
 
-O `requestId` deve ser consumido atomicamente. Em implantação distribuída, todas as instâncias que aceitam as mesmas mensagens devem compartilhar o mesmo armazenamento. Um dicionário em memória não oferece proteção distribuída.
+HTTPS continua obrigatório.
 
-## Estado
+A criptografia do conteúdo da mensagem não substitui a proteção do canal de comunicação.
 
-Este documento descreve o modelo pretendido. O projeto ainda requer testes cruzados, revisão de implementação e auditoria independente antes de qualquer declaração de segurança para produção.
+HTTPS também protege informações externas ao envelope, como cabeçalhos HTTP, dados de transporte e outros elementos da comunicação.
+
+### 3.2. Proteção das chaves
+
+Uma chave simétrica embutida em um cliente pode ser extraída.
+
+Ofuscação, compilação e outras técnicas de dificultar engenharia reversa não transformam um segredo distribuído em um segredo confiável.
+
+As aplicações devem considerar o risco de comprometimento das chaves e definir políticas de armazenamento, rotação, revogação e substituição.
+
+### 3.3. Aplicações JavaScript
+
+JavaScript executado no navegador não consegue proteger um segredo compartilhado contra o próprio usuário ou contra código executado no ambiente.
+
+Portanto, não se deve considerar uma chave simétrica distribuída ao navegador como um segredo protegido.
+
+A arquitetura de autenticação e gerenciamento de chaves deve considerar essa limitação.
+
+### 3.4. Metadados do cliente
+
+Metadados declarados pelo cliente não provam:
+
+- Identidade do usuário.
+- Integridade do dispositivo.
+- Legitimidade da aplicação.
+- Origem confiável da requisição.
+
+Essas informações podem ser úteis para diagnóstico, rastreamento e compatibilidade, mas devem ser consideradas dados não confiáveis.
+
+### 3.5. Replay e prioridade de envio
+
+Replay protection impede a reutilização de um identificador já consumido.
+
+Entretanto, não impede que alguém que capturou uma mensagem válida consiga submetê-la primeiro.
+
+A proteção contra replay não comprova que a mensagem foi enviada pelo usuário ou dispositivo legítimo.
+
+### 3.6. Responsabilidades da aplicação
+
+Expiração, criptografia e replay protection não substituem:
+
+- Autenticação.
+- Autorização.
+- Validação de entrada.
+- Controle de acesso.
+- Proteção contra abuso e automação maliciosa.
+- Regras de negócio.
+- Idempotência de operações.
+
+Esses controles continuam sob responsabilidade da aplicação.
+
+### 3.7. Falhas operacionais
+
+Falhas no armazenamento de replay devem ser tratadas como falhas operacionais.
+
+Quando a proteção contra replay é obrigatória, a aplicação não deve ignorar silenciosamente erros do armazenamento nem continuar o processamento como se a requisição tivesse sido validada.
+
+A indisponibilidade do armazenamento deve resultar na interrupção segura da operação.
+
+## 4. AES-256-GCM
+
+O perfil AES-256-GCM utilizado pela implementação exige:
+
+| Parâmetro | Requisito |
+|---|---:|
+| Chave | 32 bytes |
+| Nonce | 12 bytes |
+| Tag de autenticação | 16 bytes |
+
+Esses requisitos pertencem ao algoritmo AES-256-GCM e não são limites universais para todos os provedores criptográficos.
+
+### 4.1. Nonce
+
+O nonce deve ser único para cada operação de criptografia realizada com a mesma chave.
+
+A reutilização de nonce com AES-GCM pode comprometer gravemente a confidencialidade e a integridade das mensagens.
+
+A implementação utiliza geração aleatória de nonce de 96 bits.
+
+A geração aleatória reduz a probabilidade de colisões, mas não oferece uma garantia matemática de unicidade.
+
+O gerenciamento de chaves deve considerar o volume de mensagens, a frequência de utilização e a política de rotação.
+
+### 4.2. Tag de autenticação
+
+A tag permite verificar a autenticidade e a integridade dos dados protegidos.
+
+Uma falha na validação da tag deve resultar na rejeição da mensagem.
+
+Os dados descriptografados não devem ser utilizados antes da conclusão bem-sucedida da autenticação.
+
+## 5. Associated Authenticated Data (AAD)
+
+Quando o perfil utiliza AAD, os campos externos definidos pelo protocolo devem ser autenticados por uma representação canônica idêntica em todas as linguagens.
+
+A construção canônica utiliza:
+
+- Codificação UTF-8.
+- Prefixos de tamanho com inteiros sem sinal de 32 bits em big-endian.
+- Ordenação determinística dos nomes dos componentes.
+- Representação consistente da versão do envelope.
+- Representação consistente do identificador externo da chave.
+
+Os campos autenticados devem corresponder exatamente aos valores utilizados durante a criptografia.
+
+Alterar `keyId`, versão ou nomes de componentes autenticados deve fazer a validação criptográfica falhar.
+
+As implementações devem utilizar os mesmos vetores de teste para verificar a compatibilidade dos bytes de AAD.
+
+## 6. Proteção contra replay
+
+A proteção contra replay utiliza o `requestId` presente no payload.
+
+O identificador deve ser consumido atomicamente durante o processamento da requisição.
+
+O armazenamento deve garantir que duas operações concorrentes não consigam consumir com sucesso o mesmo identificador.
+
+### 6.1. Armazenamento em memória
+
+Quando `RequireReplayProtection` está habilitado e nenhum `IReplayProtectionStore` é fornecido, `SecureRequestProcessor` cria automaticamente uma instância de `InMemoryReplayProtectionStore`.
+
+Essa implementação:
+
+- Mantém os identificadores na memória do processo.
+- Garante consumo atômico dentro de sua própria instância.
+- Remove registros expirados.
+- Não compartilha estado entre instâncias independentes.
+- Não persiste registros após o encerramento do processo.
+
+Para aplicações que utilizam esse armazenamento automático, recomenda-se compartilhar uma única instância de `SecureRequestProcessor` durante a execução da aplicação.
+
+### 6.2. Armazenamento distribuído
+
+Em implantação distribuída, todas as instâncias que aceitam as mesmas mensagens devem compartilhar o mesmo armazenamento.
+
+Podem ser utilizados mecanismos como:
+
+- Redis com operações atômicas de inserção e expiração.
+- SQL Server com restrição de unicidade e tratamento adequado de concorrência.
+- Outro mecanismo que garanta consumo atômico distribuído.
+
+Um dicionário em memória não oferece proteção distribuída.
+
+### 6.3. Expiração e idempotência
+
+A expiração limita o período em que uma requisição pode ser aceita, mas não impede, isoladamente, sua reutilização durante esse período.
+
+Replay protection também não substitui idempotência de operações de negócio.
+
+A aplicação deve definir separadamente como tratar tentativas legítimas de repetição, falhas de comunicação e reenvios de operações.
+
+## 7. Gerenciamento de chaves
+
+O SecureRequest utiliza identificadores explícitos para selecionar as chaves.
+
+O `keyId` permite determinar qual chave deve ser utilizada durante a descriptografia.
+
+A implementação não deve tentar sequencialmente todas as chaves disponíveis até encontrar uma que funcione.
+
+As aplicações devem estabelecer políticas para:
+
+- Geração segura de chaves.
+- Armazenamento protegido.
+- Distribuição controlada.
+- Rotação periódica ou por necessidade.
+- Revogação de chaves comprometidas.
+- Período de validade.
+- Separação de chaves entre ambientes e aplicações.
+
+O identificador da chave não é um segredo e não substitui a proteção do material criptográfico.
+
+## 8. Interoperabilidade e validação
+
+Todas as implementações devem produzir resultados compatíveis para as mesmas entradas e configurações.
+
+A validação cruzada deve considerar:
+
+- Serialização JSON.
+- Codificação UTF-8.
+- Base64 e Base64URL.
+- Estrutura e ordenação do envelope.
+- Construção canônica de AAD.
+- Geração e interpretação de nonce.
+- Ciphertext.
+- Tag de autenticação.
+- Timestamps.
+- Validação de validade.
+- Consumo atômico de `requestId`.
+
+Os testes de interoperabilidade devem verificar tanto os casos válidos quanto entradas inválidas, mensagens adulteradas, identificadores repetidos e configurações incompatíveis.
+
+## 9. Estado de segurança do projeto
+
+Este documento descreve o modelo de segurança pretendido para o SecureRequest.
+
+O projeto ainda requer:
+
+- Testes cruzados entre todas as implementações.
+- Validação dos vetores criptográficos.
+- Testes de concorrência e replay protection.
+- Revisão dos mecanismos de gerenciamento de chaves.
+- Revisão das implementações criptográficas.
+- Auditoria independente de segurança.
+
+Até que essas atividades sejam concluídas, não se deve considerar o protocolo auditado ou declarar garantias de segurança para produção com base apenas nesta documentação.
+
+## 10. Referências relacionadas
+
+- [Visão da arquitetura](overview.md)
+- [Ciclo de vida e Dependency Injection](lifecycle-and-dependency-injection.md)
+- [Referência da API .NET](dotnet-api-reference.md)
+- [Especificação do protocolo v1](../protocol/specification-v1.md)
+- [Criptografia](../protocol/encryption.md)
+- [Gerenciamento de chaves](../protocol/key-management.md)
+- [Proteção contra replay](../protocol/replay-protection.md)

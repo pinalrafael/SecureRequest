@@ -8,6 +8,7 @@ using SecureRequest.Cryptography;
 using SecureRequest.Enums;
 using SecureRequest.Envelopes;
 using SecureRequest.Models;
+using SecureRequest.Security;
 using SecureRequest.Serialization;
 
 namespace SecureRequest;
@@ -28,6 +29,7 @@ public sealed class SecureRequestProcessor
 {
     private readonly SecureRequestOptions _options;
     private readonly ISecureRequestAlgorithm _algorithm;
+    private readonly IReadOnlyCollection<string> _componentNames;
     private readonly IReplayProtectionStore? _replayStore;
 
     private const string FormatVersion = "SR1";
@@ -43,15 +45,10 @@ public sealed class SecureRequestProcessor
     /// Required when the configured algorithm type is Custom.
     /// </param>
     /// <param name="replayStore">
-    /// The replay protection storage implementation.
-    /// Required when replay protection is enabled.
+    /// An optional replay protection storage implementation.
+    /// When replay protection is enabled and no implementation is
+    /// provided, an in-memory store is created automatically.
     /// </param>
-    /// <exception cref="ArgumentNullException">
-    /// The configuration is null.
-    /// </exception>
-    /// <exception cref="ArgumentException">
-    /// The configuration is invalid or required dependencies are missing.
-    /// </exception>
     public SecureRequestProcessor(
         SecureRequestOptions options,
         ISecureRequestAlgorithm? customAlgorithm = null,
@@ -61,14 +58,11 @@ public sealed class SecureRequestProcessor
 
         ValidateOptions(options);
 
-        if (options.RequireReplayProtection && replayStore is null)
-        {
-            throw new ArgumentException(
-                "A replay protection store is required.",
-                nameof(replayStore));
-        }
+        _options = CreateOptionsSnapshot(options);
 
-        _algorithm = options.Algorithm switch
+        ValidateOptions(_options);
+
+        _algorithm = _options.Algorithm switch
         {
             SecureRequestAlgorithmType.Aes256Gcm =>
                 new Aes256GcmAlgorithm(),
@@ -86,10 +80,11 @@ public sealed class SecureRequestProcessor
                 nameof(options))
         };
 
-        _options = options;
-        _replayStore = replayStore;
+        _componentNames = CreateComponentNamesSnapshot(_algorithm);
 
-        ValidateAlgorithmComponents();
+        _replayStore = _options.RequireReplayProtection
+            ? replayStore ?? new InMemoryReplayProtectionStore()
+            : replayStore;
     }
 
     /// <summary>
@@ -107,45 +102,107 @@ public sealed class SecureRequestProcessor
         object? meta = null,
         CancellationToken cancellationToken = default)
     {
+        byte[]? plaintextBuffer = null;
+        byte[]? keyBuffer = null;
+        byte[]? associatedDataBuffer = null;
+
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
 
             var now = DateTimeOffset.UtcNow;
-            var key = SelectEncryptionKey(now);
-
-            var requestId = Guid.NewGuid();
             var createdAt = now.ToUnixTimeSeconds();
 
-            JsonElement? metadata = meta is null
-                ? null
-                : JsonSerializer.SerializeToElement(meta);
+            var requestTimestamp = DateTimeOffset.FromUnixTimeSeconds(
+                createdAt);
+
+            SecureRequestKey key;
+
+            try
+            {
+                key = SelectEncryptionKey(requestTimestamp);
+            }
+            catch (InvalidOperationException)
+            {
+                return Failure<string>(
+                    SecureRequestErrorCode.InvalidConfiguration,
+                    "Exactly one active encryption key is required.");
+            }
+
+            JsonElement? metadata;
+
+            try
+            {
+                metadata = meta is null
+                    ? null
+                    : JsonSerializer.SerializeToElement(meta);
+            }
+            catch (JsonException)
+            {
+                return Failure<string>(
+                    SecureRequestErrorCode.InvalidPayload,
+                    "The application metadata could not be serialized.");
+            }
+            catch (NotSupportedException)
+            {
+                return Failure<string>(
+                    SecureRequestErrorCode.InvalidPayload,
+                    "The application metadata type is not supported.");
+            }
 
             var payload = new SecureRequestPayload<TData>
             {
                 Version = PayloadVersion,
-                RequestId = requestId,
+                RequestId = Guid.NewGuid(),
                 KeyId = key.Id,
                 CreatedAt = createdAt,
                 Data = data,
                 Meta = metadata
             };
 
-            var plaintext = SecureRequestJson.Serialize(payload);
+            try
+            {
+                plaintextBuffer = SecureRequestJson.Serialize(payload);
+            }
+            catch (JsonException)
+            {
+                return Failure<string>(
+                    SecureRequestErrorCode.InvalidPayload,
+                    "The application data could not be serialized.");
+            }
+            catch (NotSupportedException)
+            {
+                return Failure<string>(
+                    SecureRequestErrorCode.InvalidPayload,
+                    "The application data type is not supported.");
+            }
 
             var externalKeyId = _options.IncludeKeyId
                 ? key.Id
                 : null;
 
-            var associatedData = CreateAssociatedData(externalKeyId);
+            associatedDataBuffer = CreateAssociatedData(externalKeyId);
+            keyBuffer = key.Value.ToArray();
 
-            var components = await _algorithm.EncryptAsync(
-                plaintext,
-                key.Value,
-                associatedData,
+            var generatedComponents = await _algorithm.EncryptAsync(
+                plaintextBuffer,
+                keyBuffer,
+                associatedDataBuffer,
                 cancellationToken);
 
-            ValidateComponents(components);
+            IReadOnlyDictionary<string, byte[]> components;
+
+            try
+            {
+                components = CopyAndValidateComponents(
+                    generatedComponents);
+            }
+            catch (FormatException)
+            {
+                return Failure<string>(
+                    SecureRequestErrorCode.EncryptionFailed,
+                    "The algorithm returned invalid components.");
+            }
 
             var envelope = new SecureRequestEnvelope
             {
@@ -154,7 +211,18 @@ public sealed class SecureRequestProcessor
                 Components = components
             };
 
-            var encodedEnvelope = EnvelopeSerializer.Serialize(envelope);
+            string encodedEnvelope;
+
+            try
+            {
+                encodedEnvelope = EnvelopeSerializer.Serialize(envelope);
+            }
+            catch (FormatException)
+            {
+                return Failure<string>(
+                    SecureRequestErrorCode.EncryptionFailed,
+                    "The encrypted envelope could not be serialized.");
+            }
 
             return SecureRequestResult<string>.Success(encodedEnvelope);
         }
@@ -168,29 +236,16 @@ public sealed class SecureRequestProcessor
                 SecureRequestErrorCode.EncryptionFailed,
                 "The encryption operation failed.");
         }
-        catch (JsonException)
+        finally
         {
-            return Failure<string>(
-                SecureRequestErrorCode.InvalidPayload,
-                "The application data could not be serialized.");
-        }
-        catch (NotSupportedException)
-        {
-            return Failure<string>(
-                SecureRequestErrorCode.InvalidPayload,
-                "The application data type is not supported.");
-        }
-        catch (ArgumentException)
-        {
-            return Failure<string>(
-                SecureRequestErrorCode.InvalidConfiguration,
-                "The encryption configuration is invalid.");
-        }
-        catch (InvalidOperationException)
-        {
-            return Failure<string>(
-                SecureRequestErrorCode.InvalidConfiguration,
-                "The encryption configuration is invalid.");
+            if (keyBuffer is not null)
+                CryptographicOperations.ZeroMemory(keyBuffer);
+
+            if (plaintextBuffer is not null)
+                CryptographicOperations.ZeroMemory(plaintextBuffer);
+
+            if (associatedDataBuffer is not null)
+                CryptographicOperations.ZeroMemory(associatedDataBuffer);
         }
     }
 
@@ -210,156 +265,27 @@ public sealed class SecureRequestProcessor
     /// The caller must perform the application operation only after
     /// receiving a successful result.
     ///
-    /// Storage failures are allowed to propagate so that infrastructure
-    /// failures are not mistaken for invalid messages.
+    /// Replay storage failures propagate to the caller and are not
+    /// converted into invalid request results.
     /// </remarks>
     public async ValueTask<SecureRequestResult<TData>> DecryptAsync<TData>(
         string encodedEnvelope,
         CancellationToken cancellationToken = default)
     {
-        try
-        {
-            cancellationToken.ThrowIfCancellationRequested();
+        cancellationToken.ThrowIfCancellationRequested();
 
-            if (string.IsNullOrWhiteSpace(encodedEnvelope))
-            {
-                return Failure<TData>(
-                    SecureRequestErrorCode.InvalidEnvelope,
-                    "The request envelope is empty.");
-            }
-
-            var envelope = EnvelopeSerializer.Deserialize(encodedEnvelope);
-
-            if (!string.Equals(
-                    envelope.FormatVersion,
-                    FormatVersion,
-                    StringComparison.Ordinal))
-            {
-                return Failure<TData>(
-                    SecureRequestErrorCode.UnsupportedVersion,
-                    "The envelope version is not supported.");
-            }
-
-            ValidateComponents(envelope.Components);
-
-            var key = SelectDecryptionKey(envelope.KeyId);
-
-            var associatedData = CreateAssociatedData(envelope.KeyId);
-
-            var plaintext = await _algorithm.DecryptAsync(
-                envelope.Components,
-                key.Value,
-                associatedData,
-                cancellationToken);
-
-            var payload = SecureRequestJson
-                .Deserialize<SecureRequestPayload<TData>>(plaintext);
-
-            if (payload is null ||
-                payload.RequestId == Guid.Empty ||
-                string.IsNullOrWhiteSpace(payload.KeyId))
-            {
-                return Failure<TData>(
-                    SecureRequestErrorCode.InvalidPayload,
-                    "The request payload is invalid.");
-            }
-
-            if (payload.Version != PayloadVersion)
-            {
-                return Failure<TData>(
-                    SecureRequestErrorCode.UnsupportedVersion,
-                    "The payload version is not supported.");
-            }
-
-            if (!string.Equals(
-                    payload.KeyId,
-                    key.Id,
-                    StringComparison.Ordinal))
-            {
-                return Failure<TData>(
-                    SecureRequestErrorCode.AuthenticationFailed,
-                    "The request authentication failed.");
-            }
-
-            DateTimeOffset createdAt;
-
-            try
-            {
-                createdAt = DateTimeOffset.FromUnixTimeSeconds(
-                    payload.CreatedAt);
-            }
-            catch (ArgumentOutOfRangeException)
-            {
-                return Failure<TData>(
-                    SecureRequestErrorCode.InvalidTimestamp,
-                    "The request timestamp is invalid.");
-            }
-
-            var now = DateTimeOffset.UtcNow;
-
-            if (createdAt > now &&
-                createdAt - now > _options.AllowedClockSkew)
-            {
-                return Failure<TData>(
-                    SecureRequestErrorCode.InvalidTimestamp,
-                    "The request timestamp is in the future.");
-            }
-
-            DateTimeOffset expiresAt;
-
-            try
-            {
-                expiresAt = createdAt
-                    .Add(_options.RequestLifetime)
-                    .Add(_options.AllowedClockSkew);
-            }
-            catch (ArgumentOutOfRangeException)
-            {
-                return Failure<TData>(
-                    SecureRequestErrorCode.InvalidTimestamp,
-                    "The request expiration timestamp is outside the supported range.");
-            }
-
-            if (now >= expiresAt)
-            {
-                return Failure<TData>(
-                    SecureRequestErrorCode.RequestExpired,
-                    "The request has expired.");
-            }
-
-            if (!key.IsValidAt(createdAt))
-            {
-                return Failure<TData>(
-                    SecureRequestErrorCode.UnknownKey,
-                    "The selected key is not valid for this request.");
-            }
-
-            if (_options.RequireReplayProtection)
-            {
-                var consumed = await _replayStore!.TryConsumeAsync(
-                    payload.RequestId,
-                    expiresAt,
-                    cancellationToken);
-
-                if (!consumed)
-                {
-                    return Failure<TData>(
-                        SecureRequestErrorCode.ReplayDetected,
-                        "The request has already been processed.");
-                }
-            }
-
-            return SecureRequestResult<TData>.Success(payload.Data);
-        }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
-        catch (KeyNotFoundException)
+        if (string.IsNullOrWhiteSpace(encodedEnvelope))
         {
             return Failure<TData>(
-                SecureRequestErrorCode.UnknownKey,
-                "The requested encryption key was not found.");
+                SecureRequestErrorCode.InvalidEnvelope,
+                "The request envelope is empty.");
+        }
+
+        SecureRequestEnvelope envelope;
+
+        try
+        {
+            envelope = EnvelopeSerializer.Deserialize(encodedEnvelope);
         }
         catch (FormatException)
         {
@@ -367,24 +293,319 @@ public sealed class SecureRequestProcessor
                 SecureRequestErrorCode.InvalidEnvelope,
                 "The request envelope is invalid.");
         }
+
+        if (!string.Equals(
+                envelope.FormatVersion,
+                FormatVersion,
+                StringComparison.Ordinal))
+        {
+            return Failure<TData>(
+                SecureRequestErrorCode.UnsupportedVersion,
+                "The envelope version is not supported.");
+        }
+
+        IReadOnlyDictionary<string, byte[]> components;
+
+        try
+        {
+            components = CopyAndValidateComponents(
+                envelope.Components);
+        }
+        catch (FormatException)
+        {
+            return Failure<TData>(
+                SecureRequestErrorCode.InvalidEnvelope,
+                "The request components are invalid.");
+        }
+
+        SecureRequestKey key;
+
+        try
+        {
+            key = SelectDecryptionKey(envelope.KeyId);
+        }
+        catch (KeyNotFoundException)
+        {
+            return Failure<TData>(
+                SecureRequestErrorCode.UnknownKey,
+                "The requested encryption key was not found.");
+        }
+
+        byte[] associatedDataBuffer = CreateAssociatedData(
+            envelope.KeyId);
+
+        byte[] keyBuffer = key.Value.ToArray();
+
+        byte[]? decryptedPlaintext = null;
+        byte[]? plaintextBuffer = null;
+
+        try
+        {
+            try
+            {
+                decryptedPlaintext = await _algorithm.DecryptAsync(
+                    components,
+                    keyBuffer,
+                    associatedDataBuffer,
+                    cancellationToken);
+            }
+            catch (CryptographicException)
+            {
+                return Failure<TData>(
+                    SecureRequestErrorCode.AuthenticationFailed,
+                    "The request authentication failed.");
+            }
+
+            if (decryptedPlaintext is null)
+            {
+                return Failure<TData>(
+                    SecureRequestErrorCode.AuthenticationFailed,
+                    "The algorithm returned invalid plaintext.");
+            }
+
+            // Isolate the plaintext from the algorithm's returned buffer.
+            plaintextBuffer = decryptedPlaintext.ToArray();
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(keyBuffer);
+            CryptographicOperations.ZeroMemory(associatedDataBuffer);
+        }
+
+        SecureRequestPayload<TData>? payload;
+
+        try
+        {
+            payload = SecureRequestJson
+                .Deserialize<SecureRequestPayload<TData>>(plaintextBuffer);
+        }
         catch (JsonException)
         {
             return Failure<TData>(
                 SecureRequestErrorCode.InvalidPayload,
                 "The request payload is invalid.");
         }
-        catch (CryptographicException)
+        catch (NotSupportedException)
+        {
+            return Failure<TData>(
+                SecureRequestErrorCode.InvalidPayload,
+                "The request payload type is not supported.");
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(plaintextBuffer);
+        }
+
+        if (payload is null ||
+            payload.RequestId == Guid.Empty ||
+            string.IsNullOrWhiteSpace(payload.KeyId))
+        {
+            return Failure<TData>(
+                SecureRequestErrorCode.InvalidPayload,
+                "The request payload is invalid.");
+        }
+
+        if (payload.Version != PayloadVersion)
+        {
+            return Failure<TData>(
+                SecureRequestErrorCode.UnsupportedVersion,
+                "The payload version is not supported.");
+        }
+
+        if (!string.Equals(
+                payload.KeyId,
+                key.Id,
+                StringComparison.Ordinal))
         {
             return Failure<TData>(
                 SecureRequestErrorCode.AuthenticationFailed,
                 "The request authentication failed.");
         }
-        catch (ArgumentException)
+
+        DateTimeOffset createdAt;
+
+        try
+        {
+            createdAt = DateTimeOffset.FromUnixTimeSeconds(
+                payload.CreatedAt);
+        }
+        catch (ArgumentOutOfRangeException)
         {
             return Failure<TData>(
-                SecureRequestErrorCode.InvalidEnvelope,
-                "The request envelope is invalid.");
+                SecureRequestErrorCode.InvalidTimestamp,
+                "The request timestamp is invalid.");
         }
+
+        var now = DateTimeOffset.UtcNow;
+
+        if (createdAt > now &&
+            createdAt - now > _options.AllowedClockSkew)
+        {
+            return Failure<TData>(
+                SecureRequestErrorCode.InvalidTimestamp,
+                "The request timestamp is in the future.");
+        }
+
+        DateTimeOffset expiresAt;
+
+        try
+        {
+            expiresAt = createdAt
+                .Add(_options.RequestLifetime)
+                .Add(_options.AllowedClockSkew);
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            return Failure<TData>(
+                SecureRequestErrorCode.InvalidTimestamp,
+                "The request expiration timestamp is outside the supported range.");
+        }
+
+        if (now >= expiresAt)
+        {
+            return Failure<TData>(
+                SecureRequestErrorCode.RequestExpired,
+                "The request has expired.");
+        }
+
+        if (!key.IsValidAt(createdAt))
+        {
+            return Failure<TData>(
+                SecureRequestErrorCode.UnknownKey,
+                "The selected key is not valid for this request.");
+        }
+
+        // Replay storage is deliberately outside cryptographic and
+        // serialization exception handling. Infrastructure failures
+        // must propagate to the application.
+        if (_options.RequireReplayProtection)
+        {
+            var consumed = await _replayStore!.TryConsumeAsync(
+                payload.RequestId,
+                expiresAt,
+                cancellationToken);
+
+            if (!consumed)
+            {
+                return Failure<TData>(
+                    SecureRequestErrorCode.ReplayDetected,
+                    "The request has already been processed.");
+            }
+        }
+
+        return SecureRequestResult<TData>.Success(payload.Data);
+    }
+
+    /// <summary>
+    /// Creates an independent snapshot of the supplied configuration,
+    /// including copies of all cryptographic key material.
+    /// </summary>
+    private static SecureRequestOptions CreateOptionsSnapshot(
+        SecureRequestOptions options)
+    {
+        return new SecureRequestOptions
+        {
+            Algorithm = options.Algorithm,
+            EnvelopeFormat = options.EnvelopeFormat,
+            EnvelopeAuthentication = options.EnvelopeAuthentication,
+
+            Keys = options.Keys
+                .Select(key => new SecureRequestKey
+                {
+                    Id = key.Id,
+                    Value = key.Value.ToArray(),
+                    ValidFrom = key.ValidFrom,
+                    ValidUntil = key.ValidUntil
+                })
+                .ToList(),
+
+            RequestLifetime = options.RequestLifetime,
+            AllowedClockSkew = options.AllowedClockSkew,
+            RequireReplayProtection = options.RequireReplayProtection,
+            IncludeKeyId = options.IncludeKeyId
+        };
+    }
+
+    /// <summary>
+    /// Creates an immutable snapshot of the algorithm component names.
+    /// </summary>
+    private static IReadOnlyCollection<string> CreateComponentNamesSnapshot(
+        ISecureRequestAlgorithm algorithm)
+    {
+        var names = algorithm.ComponentNames;
+
+        if (names is null)
+        {
+            throw new ArgumentException(
+                "The algorithm component definition is invalid.");
+        }
+
+        var snapshot = names.ToArray();
+
+        if (snapshot.Length == 0 ||
+            snapshot.Any(string.IsNullOrWhiteSpace) ||
+            snapshot.Distinct(StringComparer.Ordinal).Count() != snapshot.Length ||
+            snapshot.Any(name => name.Any(character =>
+                !(char.IsAsciiLetterOrDigit(character) ||
+                  character == '.' ||
+                  character == '_' ||
+                  character == '-'))))
+        {
+            throw new ArgumentException(
+                "The algorithm component definition is invalid.");
+        }
+
+        return Array.AsReadOnly(snapshot);
+    }
+
+    /// <summary>
+    /// Creates independent copies of the supplied components
+    /// and validates their names and values.
+    /// </summary>
+    private IReadOnlyDictionary<string, byte[]> CopyAndValidateComponents(
+        IReadOnlyDictionary<string, byte[]>? components)
+    {
+        if (components is null)
+        {
+            throw new FormatException(
+                "The algorithm components are missing.");
+        }
+
+        var expectedNames = new HashSet<string>(
+            _componentNames,
+            StringComparer.Ordinal);
+
+        if (components.Count != expectedNames.Count)
+        {
+            throw new FormatException(
+                "The algorithm components are invalid.");
+        }
+
+        var copiedComponents = new Dictionary<string, byte[]>(
+            StringComparer.Ordinal);
+
+        foreach (var component in components)
+        {
+            if (component.Key is null ||
+                component.Value is null ||
+                !expectedNames.Contains(component.Key) ||
+                !copiedComponents.TryAdd(
+                    component.Key,
+                    component.Value.ToArray()))
+            {
+                throw new FormatException(
+                    "The algorithm components are invalid.");
+            }
+        }
+
+        if (copiedComponents.Count != expectedNames.Count ||
+            expectedNames.Any(name => !copiedComponents.ContainsKey(name)))
+        {
+            throw new FormatException(
+                "The algorithm components are invalid.");
+        }
+
+        return copiedComponents;
     }
 
     /// <summary>
@@ -431,7 +652,7 @@ public sealed class SecureRequestProcessor
     }
 
     /// <summary>
-    /// Creates the associated data used by the configured authentication mode.
+    /// Creates the associated data using the configured authentication mode.
     /// </summary>
     private byte[] CreateAssociatedData(string? externalKeyId)
     {
@@ -444,60 +665,7 @@ public sealed class SecureRequestProcessor
         return EnvelopeAuthenticationData.Create(
             FormatVersion,
             externalKeyId,
-            _algorithm.ComponentNames);
-    }
-
-    /// <summary>
-    /// Validates the component names returned by the algorithm or parsed
-    /// from the envelope.
-    /// </summary>
-    private void ValidateComponents(
-        IReadOnlyDictionary<string, byte[]>? components)
-    {
-        if (components is null)
-        {
-            throw new CryptographicException(
-                "The algorithm components are missing.");
-        }
-
-        var expected = _algorithm.ComponentNames
-            .OrderBy(name => name, StringComparer.Ordinal)
-            .ToArray();
-
-        var actual = components.Keys
-            .OrderBy(name => name, StringComparer.Ordinal)
-            .ToArray();
-
-        if (!expected.SequenceEqual(actual, StringComparer.Ordinal) ||
-            components.Any(component =>
-                component.Key is null ||
-                component.Value is null))
-        {
-            throw new CryptographicException(
-                "The algorithm components are invalid.");
-        }
-    }
-
-    /// <summary>
-    /// Validates the configured algorithm component definitions.
-    /// </summary>
-    private void ValidateAlgorithmComponents()
-    {
-        var names = _algorithm.ComponentNames;
-
-        if (names is null ||
-            names.Count == 0 ||
-            names.Any(string.IsNullOrWhiteSpace) ||
-            names.Distinct(StringComparer.Ordinal).Count() != names.Count ||
-            names.Any(name => name.Any(character =>
-                !(char.IsAsciiLetterOrDigit(character) ||
-                  character == '.' ||
-                  character == '_' ||
-                  character == '-'))))
-        {
-            throw new ArgumentException(
-                "The algorithm component definition is invalid.");
-        }
+            _componentNames);
     }
 
     /// <summary>

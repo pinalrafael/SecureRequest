@@ -1,11 +1,12 @@
-
 # SecureRequest
 
 Biblioteca e protocolo multiplataforma para proteger o conteúdo de requisições e, futuramente, respostas HTTP por meio de criptografia autenticada, validação temporal e proteção contra replay.
 
 O projeto pretende oferecer implementações interoperáveis em **.NET, Java, Objective-C, PHP e JavaScript**, mantendo um contrato de protocolo comum e APIs idiomáticas em cada plataforma.
 
-> **Status:** desenvolvimento ativo. A implementação .NET está em desenvolvimento. As demais linguagens e algumas áreas do protocolo ainda estão planejadas ou em especificação. Não utilize em produção sem revisão de segurança e validação de interoperabilidade.
+> **Status:** desenvolvimento ativo. A implementação .NET já possui uma estrutura funcional de criptografia, processamento de envelopes, validação de payloads e proteção contra replay, com testes automatizados. As demais linguagens e algumas áreas da especificação interoperável ainda estão planejadas ou em desenvolvimento.
+>
+> Não utilize em produção sem revisão independente de segurança e validação de interoperabilidade.
 
 ## Objetivos
 
@@ -17,6 +18,7 @@ O projeto pretende oferecer implementações interoperáveis em **.NET, Java, Ob
 - Permitir provedores criptográficos personalizados.
 - Manter interoperabilidade entre as linguagens suportadas.
 - Não depender de um framework HTTP específico no núcleo da biblioteca.
+- Permitir a evolução futura para proteção de respostas HTTP.
 
 **HTTPS continua obrigatório.** SecureRequest complementa TLS; não o substitui e não fornece, por si só, autenticação de usuário ou autorização de operações.
 
@@ -24,65 +26,118 @@ O projeto pretende oferecer implementações interoperáveis em **.NET, Java, Ob
 
 ```text
 SecureRequest/
-├── docs/                   # Protocolo, arquitetura e guias
-├── src/                    # Código-fonte das bibliotecas por linguagem
+├── docs/
+│   ├── architecture/
+│   ├── getting-started/
+│   └── protocol/
+├── src/
 │   └── dotnet/
 │       └── SecureRequest/
-├── tests/                  # Testes por linguagem, segurança e interoperabilidade
-├── examples/               # Aplicações demonstrativas por linguagem
+│           ├── SecureRequest/
+│           └── SecureRequest.Tests/
+├── tests/                  # Testes adicionais e interoperabilidade
+├── examples/
 │   └── dotnet/
 │       └── SecureRequest.Example/
 ├── README.md
 ├── CHANGELOG.md
 ├── CONTRIBUTING.md
+├── LICENSE
 └── SECURITY.md
 ```
 
-Não há uma pasta `implementations`: as implementações ficam organizadas diretamente em `src/`.
+As implementações ficam organizadas diretamente em `src/`, sem uma pasta intermediária `implementations`.
+
+Os testes específicos da implementação .NET ficam junto à estrutura correspondente em `src/dotnet/SecureRequest/`. A pasta `tests/` é destinada à organização de testes adicionais, incluindo segurança e interoperabilidade entre linguagens.
 
 ## Estado do projeto
 
-- [x] Definição de envelope com componentes identificados por nome.
-- [x] Decisão de manter a identificação do algoritmo na configuração local, não no payload.
+### Arquitetura e protocolo
+
+- [x] Definição inicial do envelope com componentes identificados por nome.
+- [x] Decisão de manter a identificação do algoritmo na configuração local, não no payload ou envelope.
 - [x] Definição inicial do payload e dos campos de controle.
-- [x] Definição da API .NET com um único `SecureRequestProcessor` e um único `SecureRequestOptions`.
-- [x] Estrutura inicial de testes .NET.
-- [x] Estrutura de documentação e exemplos por linguagem.
-- [ ] Finalizar e revisar a implementação .NET.
-- [ ] Executar e ampliar a suíte automatizada .NET.
+- [x] Definição de um processador central `SecureRequestProcessor`.
+- [x] Definição de uma única classe de configuração `SecureRequestOptions`.
+- [x] Definição das operações genéricas `EncryptAsync` e `DecryptAsync`.
+- [x] Definição do contrato de algoritmo personalizado `ISecureRequestAlgorithm`.
+- [x] Definição do contrato de proteção contra replay `IReplayProtectionStore`.
+- [x] Documentação inicial de gerenciamento de chaves, erros e proteção contra replay.
+
+### Implementação .NET
+
+- [x] Estrutura inicial da biblioteca .NET 10.
+- [x] Processador central para criptografia e descriptografia.
+- [x] Perfil AES-256-GCM.
+- [x] Serialização e parsing do envelope.
+- [x] Codificação Base64 e Base64URL.
+- [x] Construção de dados autenticados adicionais (AAD).
+- [x] Seleção de chaves e validação de validade.
+- [x] Serialização e validação do payload.
+- [x] Validação temporal das mensagens.
+- [x] Proteção contra replay com armazenamento em memória.
+- [x] Suporte ao fornecimento de algoritmos personalizados.
+- [x] Suporte à injeção de armazenamento externo para replay.
+- [x] Snapshot da configuração e cópia do material criptográfico durante a inicialização do processador.
+- [x] Testes automatizados para os principais componentes e fluxos.
+
+<badge color="success">118 testes aprovados</badge>
+
+Último resultado registrado: 118 testes executados, 0 falhas e 0 testes ignorados.
+
+### Próximas etapas
+
+- [ ] Revisar integralmente a implementação .NET.
+- [ ] Ampliar os testes de segurança e casos extremos.
 - [ ] Implementar e validar armazenamento distribuído para replay.
-- [ ] Publicar vetores criptográficos de referência.
-- [ ] Implementar Java, Objective-C, PHP e JavaScript.
+- [ ] Definir e publicar vetores criptográficos de referência.
+- [ ] Finalizar e congelar formalmente a especificação interoperável v1.
+- [ ] Validar os contratos públicos e a API Reference .NET.
+- [ ] Implementar Java.
+- [ ] Implementar Objective-C.
+- [ ] Implementar PHP.
+- [ ] Implementar JavaScript.
 - [ ] Executar testes cruzados entre todas as linguagens.
-- [ ] Revisão independente de segurança antes de uso em produção.
+- [ ] Avaliar a proteção de respostas HTTP.
+- [ ] Realizar revisão independente de segurança antes de uso em produção.
 
 ## Documentação
 
 ### Arquitetura e segurança
+
 - [Visão da arquitetura](docs/architecture/overview.md)
 - [Modelo de segurança](docs/architecture/security-model.md)
+- [Ciclo de vida e Dependency Injection](docs/architecture/lifecycle-and-dependency-injection.md)
+- [API Reference .NET](docs/architecture/dotnet-api-reference.md)
 - [Política de segurança](SECURITY.md)
 
 ### Protocolo
+
 - [Especificação v1](docs/protocol/specification-v1.md)
 - [Formato do envelope](docs/protocol/envelope-format.md)
+- [Formato do payload](docs/protocol/payload-format.md)
 - [Criptografia](docs/protocol/encryption.md)
 - [Gerenciamento de chaves](docs/protocol/key-management.md)
 - [Proteção contra replay](docs/protocol/replay-protection.md)
 - [Códigos de erro](docs/protocol/error-codes.md)
 
-### Guias
+### Guias e exemplos
+
 - [Início rápido .NET](docs/getting-started/dotnet.md)
-- [Exemplo .NET](examples/dotnet/README.md)
-- Guias das demais linguagens: `docs/getting-started/`
+- [Exemplo Console .NET](examples/dotnet/README.md)
+
+Os guias das demais linguagens estão organizados em `docs/getting-started/` e serão preenchidos conforme suas implementações forem desenvolvidas.
 
 ## Conceitos importantes
 
-- O algoritmo criptográfico é selecionado por configuração local. Não é anunciado nem negociado pelo envelope.
-- O envelope utiliza componentes identificados por nome, como `ct`, `iv` e `tag` no perfil AES-GCM.
-- O `keyId` identifica a chave selecionada; não é um segredo.
-- O `requestId` é único por mensagem e permite proteção contra reutilização.
-- A proteção contra replay depende de armazenamento atômico. Um armazenamento em memória serve apenas para cenários locais ou demonstrações.
-- Metadados fornecidos pelo cliente são dados não confiáveis e não comprovam a identidade do dispositivo.
+- **Seleção do algoritmo:** feita exclusivamente pela configuração local. O algoritmo não é anunciado nem negociado pelo envelope.
+- **Envelope:** utiliza componentes identificados por nome, como `ct`, `iv` e `tag` no perfil AES-GCM.
+- **Identificação da chave:** o `keyId` identifica a chave selecionada e não é um segredo.
+- **Payload:** contém versão, `requestId`, `keyId`, `createdAt`, `data` e metadados opcionais.
+- **Proteção contra replay:** utiliza consumo atômico do `requestId`. O armazenamento em memória protege apenas dentro de uma instância do processo.
+- **Armazenamento distribuído:** necessário quando várias instâncias precisam compartilhar a proteção contra replay.
+- **Metadados:** informações fornecidas pelo cliente são dados não confiáveis e não comprovam a identidade do dispositivo.
+- **Autenticação e autorização:** continuam sendo responsabilidades da aplicação integradora.
+- **Transporte:** HTTPS continua obrigatório.
 
 Consulte a [especificação do protocolo](docs/protocol/specification-v1.md) antes de criar uma implementação em outra linguagem.

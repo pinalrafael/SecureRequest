@@ -24,8 +24,7 @@ public static class EnvelopeSerializer
 {
     private const string CurrentFormatVersion = "SR1";
 
-    private static readonly UTF8Encoding StrictUtf8 =
-        new(false, true);
+    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
     /// <summary>
     /// Serializes an envelope into its Base64 transport representation.
@@ -41,8 +40,11 @@ public static class EnvelopeSerializer
 
         ValidateIdentifier(envelope.KeyId, allowEmpty: true);
 
-        if (envelope.Components.Count == 0)
+        if (envelope.Components is null ||
+            envelope.Components.Count == 0)
+        {
             throw new FormatException("The envelope has no components.");
+        }
 
         var parts = new List<string>
         {
@@ -55,15 +57,18 @@ public static class EnvelopeSerializer
         {
             ValidateIdentifier(component.Key, allowEmpty: false);
 
-            if (component.Value is null)
+            if (component.Value is null ||
+                component.Value.Length == 0)
+            {
                 throw new FormatException("Invalid envelope component.");
+            }
 
             parts.Add(
                 $"{component.Key}={EncodeBase64Url(component.Value)}");
         }
 
         var envelopeText = string.Join("|", parts);
-        var envelopeBytes = Encoding.UTF8.GetBytes(envelopeText);
+        var envelopeBytes = StrictUtf8.GetBytes(envelopeText);
 
         return Convert.ToBase64String(envelopeBytes);
     }
@@ -77,24 +82,7 @@ public static class EnvelopeSerializer
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(encodedEnvelope);
 
-        byte[] envelopeBytes;
-
-        try
-        {
-            envelopeBytes = Convert.FromBase64String(encodedEnvelope);
-
-            if (!string.Equals(
-                    Convert.ToBase64String(envelopeBytes),
-                    encodedEnvelope,
-                    StringComparison.Ordinal))
-            {
-                throw new FormatException("Invalid Base64 representation.");
-            }
-        }
-        catch (FormatException)
-        {
-            throw new FormatException("Invalid envelope encoding.");
-        }
+        var envelopeBytes = DecodeTransportBase64(encodedEnvelope);
 
         string envelopeText;
 
@@ -124,16 +112,17 @@ public static class EnvelopeSerializer
 
         for (var i = 2; i < parts.Length; i++)
         {
-            var separatorIndex = parts[i].IndexOf('=');
+            var component = parts[i];
+            var separatorIndex = component.IndexOf('=');
 
             if (separatorIndex <= 0 ||
-                separatorIndex != parts[i].LastIndexOf('='))
+                separatorIndex != component.LastIndexOf('='))
             {
                 throw new FormatException("Invalid envelope component.");
             }
 
-            var name = parts[i][..separatorIndex];
-            var value = parts[i][(separatorIndex + 1)..];
+            var name = component[..separatorIndex];
+            var value = component[(separatorIndex + 1)..];
 
             ValidateIdentifier(name, allowEmpty: false);
 
@@ -151,6 +140,28 @@ public static class EnvelopeSerializer
         };
     }
 
+    private static byte[] DecodeTransportBase64(string value)
+    {
+        try
+        {
+            var decoded = Convert.FromBase64String(value);
+
+            if (!string.Equals(
+                    Convert.ToBase64String(decoded),
+                    value,
+                    StringComparison.Ordinal))
+            {
+                throw new FormatException();
+            }
+
+            return decoded;
+        }
+        catch (FormatException)
+        {
+            throw new FormatException("Invalid envelope encoding.");
+        }
+    }
+
     private static string EncodeBase64Url(byte[] value)
     {
         return Convert.ToBase64String(value)
@@ -161,9 +172,11 @@ public static class EnvelopeSerializer
 
     private static byte[] DecodeBase64Url(string value)
     {
-        if (value.Length == 0 ||
+        if (string.IsNullOrEmpty(value) ||
             value.Any(c =>
-                !(char.IsAsciiLetterOrDigit(c) || c == '-' || c == '_')))
+                !(char.IsAsciiLetterOrDigit(c) ||
+                  c == '-' ||
+                  c == '_')))
         {
             throw new FormatException("Invalid Base64URL component.");
         }
@@ -183,7 +196,7 @@ public static class EnvelopeSerializer
                     value,
                     StringComparison.Ordinal))
             {
-                throw new FormatException("Invalid Base64URL component.");
+                throw new FormatException();
             }
 
             return decoded;

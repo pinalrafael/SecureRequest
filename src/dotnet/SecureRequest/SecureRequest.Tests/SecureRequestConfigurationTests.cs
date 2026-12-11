@@ -82,6 +82,62 @@ public sealed class SecureRequestConfigurationTests
         Assert.NotNull(processor);
     }
 
+
+    [Fact]
+    public async Task Constructor_ShouldPreserveOriginalKeyMaterial()
+    {
+        var options = CreateOptions();
+        var referenceOptions = CreateOptions();
+
+        var processor = new SecureRequestProcessor(options);
+        var referenceProcessor = new SecureRequestProcessor(referenceOptions);
+
+        // Modify the original key material after processor construction.
+        Array.Fill(options.Keys[0].Value, (byte)2);
+
+        var encrypted = await processor.EncryptAsync(new
+        {
+            Id = 1,
+            Name = "Key isolation test"
+        });
+
+        Assert.True(encrypted.IsSuccess);
+
+        // The independent processor must still decrypt using the original key.
+        var decrypted = await referenceProcessor.DecryptAsync<object>(
+            encrypted.Data!);
+
+        Assert.True(decrypted.IsSuccess);
+    }
+
+    [Fact]
+    public async Task Constructor_ShouldPreserveOriginalAuthenticationConfiguration()
+    {
+        var options = CreateOptions();
+        var referenceOptions = CreateOptions();
+
+        var processor = new SecureRequestProcessor(options);
+        var referenceProcessor = new SecureRequestProcessor(referenceOptions);
+
+        // Change the original authentication configuration.
+        options.EnvelopeAuthentication =
+            EnvelopeAuthenticationType.Algorithm;
+
+        var encrypted = await processor.EncryptAsync(new
+        {
+            Id = 1,
+            Name = "Authentication configuration test"
+        });
+
+        Assert.True(encrypted.IsSuccess);
+
+        // The reference processor still uses AAD.
+        var decrypted = await referenceProcessor.DecryptAsync<object>(
+            encrypted.Data!);
+
+        Assert.True(decrypted.IsSuccess);
+    }
+
     private static SecureRequestOptions CreateOptions()
     {
         return new SecureRequestOptions

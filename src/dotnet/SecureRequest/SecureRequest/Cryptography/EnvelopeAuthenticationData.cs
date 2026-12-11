@@ -19,6 +19,8 @@ namespace SecureRequest.Cryptography;
 /// </remarks>
 public static class EnvelopeAuthenticationData
 {
+    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
+
     /// <summary>
     /// Creates the canonical authenticated data for an envelope.
     /// </summary>
@@ -34,31 +36,44 @@ public static class EnvelopeAuthenticationData
         ArgumentException.ThrowIfNullOrWhiteSpace(formatVersion);
         ArgumentNullException.ThrowIfNull(componentNames);
 
-        var names = componentNames
-            .OrderBy(name => name, StringComparer.Ordinal)
-            .ToArray();
+        ValidateIdentifier(formatVersion, nameof(formatVersion), false);
+        ValidateIdentifier(keyId, nameof(keyId), true);
+
+        var names = componentNames.ToArray();
 
         if (names.Length == 0)
+        {
             throw new ArgumentException(
                 "At least one component name is required.",
                 nameof(componentNames));
+        }
 
-        if (names.Any(string.IsNullOrWhiteSpace))
-            throw new ArgumentException(
-                "Component names cannot be empty.",
-                nameof(componentNames));
+        foreach (var name in names)
+        {
+            ValidateIdentifier(name, nameof(componentNames), false);
+        }
 
-        if (names.Distinct(StringComparer.Ordinal).Count() != names.Length)
-            throw new ArgumentException(
-                "Component names must be unique.",
-                nameof(componentNames));
+        Array.Sort(names, StringComparer.Ordinal);
+
+        for (var i = 1; i < names.Length; i++)
+        {
+            if (string.Equals(
+                    names[i - 1],
+                    names[i],
+                    StringComparison.Ordinal))
+            {
+                throw new ArgumentException(
+                    "Component names must be unique.",
+                    nameof(componentNames));
+            }
+        }
 
         using var stream = new MemoryStream();
 
         WriteString(stream, formatVersion);
         WriteString(stream, keyId ?? string.Empty);
 
-        Span<byte> countBuffer = stackalloc byte[4];
+        Span<byte> countBuffer = stackalloc byte[sizeof(uint)];
 
         BinaryPrimitives.WriteUInt32BigEndian(
             countBuffer,
@@ -74,9 +89,21 @@ public static class EnvelopeAuthenticationData
 
     private static void WriteString(Stream stream, string value)
     {
-        var bytes = Encoding.UTF8.GetBytes(value);
+        byte[] bytes;
 
-        Span<byte> lengthBuffer = stackalloc byte[4];
+        try
+        {
+            bytes = StrictUtf8.GetBytes(value);
+        }
+        catch (EncoderFallbackException exception)
+        {
+            throw new ArgumentException(
+                "The value contains invalid UTF-16 characters.",
+                nameof(value),
+                exception);
+        }
+
+        Span<byte> lengthBuffer = stackalloc byte[sizeof(uint)];
 
         BinaryPrimitives.WriteUInt32BigEndian(
             lengthBuffer,
@@ -84,5 +111,32 @@ public static class EnvelopeAuthenticationData
 
         stream.Write(lengthBuffer);
         stream.Write(bytes);
+    }
+
+    private static void ValidateIdentifier(
+        string? value,
+        string parameterName,
+        bool allowEmpty)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            if (allowEmpty)
+                return;
+
+            throw new ArgumentException(
+                "Identifier cannot be empty.",
+                parameterName);
+        }
+
+        if (value.Any(c =>
+                !(char.IsAsciiLetterOrDigit(c) ||
+                  c == '.' ||
+                  c == '_' ||
+                  c == '-')))
+        {
+            throw new ArgumentException(
+                "Identifier contains invalid characters.",
+                parameterName);
+        }
     }
 }
