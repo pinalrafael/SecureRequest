@@ -39,7 +39,7 @@ public interface IReplayProtectionStore
 O método deve retornar:
 
 - `true`: o identificador foi consumido com sucesso.
-- `false`: o identificador já havia sido consumido e continua registrado.
+- `false`: o identificador já havia sido consumido e continua registrado, ou sua data de expiração já foi atingida.
 
 O armazenamento deve garantir que operações concorrentes não consigam consumir o mesmo identificador mais de uma vez.
 
@@ -49,12 +49,38 @@ A implementação `InMemoryReplayProtectionStore` mantém os identificadores no 
 
 Quando `RequireReplayProtection` está habilitado e nenhum armazenamento externo é fornecido ao `SecureRequestProcessor`, uma instância dessa implementação é criada automaticamente.
 
-Limitações:
+A implementação utiliza duas estruturas sincronizadas:
+
+- `Dictionary<Guid, DateTimeOffset>`: mantém os identificadores consumidos e seus respectivos prazos de expiração.
+- `PriorityQueue<Guid, DateTimeOffset>`: mantém os identificadores organizados pelo prazo de expiração, permitindo localizar rapidamente a próxima entrada que precisa ser removida.
+
+As operações sobre essas estruturas são protegidas por `Lock`, garantindo que inserções, verificações e remoções sejam realizadas atomicamente.
+
+A limpeza de entradas expiradas consulta o elemento de menor prazo na fila e remove somente os registros cujo vencimento já foi atingido.
+
+Isso evita percorrer todo o dicionário a cada nova requisição.
+
+**Complexidade operacional:**
+
+| Operação | Complexidade |
+|---|---|
+| Verificar identificador no dicionário | O(1) médio |
+| Inserir identificador no dicionário | O(1) médio |
+| Inserir prazo na fila de prioridade | O(log n) |
+| Consultar próximo vencimento | O(1) |
+| Remover entrada vencida da fila | O(log n) |
+
+Uma operação sem entradas expiradas apresenta custo médio de O(1) para consulta no dicionário e O(log n) para inserção na fila.
+
+Quando existem entradas expiradas, a limpeza é proporcional à quantidade de registros removidos.
+
+**Limitações:**
 
 - Protege apenas dentro do processo que mantém o armazenamento.
 - Não compartilha registros entre servidores ou contêineres.
 - Os registros são perdidos quando o processo é encerrado.
 - Instâncias diferentes podem aceitar o mesmo `requestId`.
+- A estrutura mantém informações tanto no dicionário quanto na fila, consumindo memória adicional.
 
 Portanto, o armazenamento em memória é adequado apenas para cenários em que essas limitações sejam aceitáveis.
 
@@ -70,6 +96,34 @@ Exemplos de estratégias:
 A implementação distribuída deve garantir atomicidade entre todas as instâncias.
 
 Apenas compartilhar uma tabela ou estrutura de dados não é suficiente: a operação de consumo precisa impedir duplicidade sob concorrência.
+
+### 3.3. Desempenho da implementação em memória
+
+A implementação com `PriorityQueue` foi comparada com uma versão anterior baseada exclusivamente em `Dictionary`, que realizava uma varredura completa dos registros a cada consumo.
+
+Os benchmarks foram executados em Release, com 30 amostras por cenário, utilizando diferentes quantidades de registros previamente inseridos.
+
+Resultados observados:
+
+| Entradas | Dictionary | PriorityQueue | Produção |
+|---:|---:|---:|---:|
+| 1.000 | 0,0502 ms | 0,0026 ms | 0,0034 ms |
+| 10.000 | 0,1505 ms | 0,0039 ms | 0,0032 ms |
+| 50.000 | 0,5483 ms | 0,0045 ms | 0,0032 ms |
+
+Alocação observada por operação:
+
+| Implementação | Alocação |
+|---|---:|
+| Dictionary | 360 bytes |
+| PriorityQueue | 40 bytes |
+| Produção | 40 bytes |
+
+Os resultados demonstram uma redução significativa no custo da limpeza e inserção de novos identificadores.
+
+Esses valores são medições de um ambiente específico de desenvolvimento e não representam garantias de latência, throughput ou consumo de memória em produção.
+
+Os benchmarks são sequenciais e não substituem testes de carga concorrente.
 
 ## 4. Janela de validade
 
@@ -92,21 +146,23 @@ A política de expiração deve ser consistente entre todas as instâncias.
 
 ## 5. Ordem de processamento
 
-A sequência de referência do protocolo é:
+A sequência de referência do processamento é:
 
 1. Validar a estrutura do envelope.
 2. Selecionar a chave e o algoritmo pela configuração local.
 3. Descriptografar e autenticar o conteúdo.
 4. Validar o payload, a correspondência do identificador da chave e o timestamp.
-5. Realizar as verificações de autenticação e autorização exigidas pela aplicação.
-6. Consumir o `requestId` atomicamente.
-7. Executar a operação protegida.
+5. Consumir o `requestId` atomicamente.
+6. Retornar o resultado de descriptografia à aplicação.
+7. Executar as verificações de autorização e a operação de negócio conforme as regras da aplicação.
 
 A operação de negócio só deve ser executada depois que o consumo do identificador retornar sucesso.
 
 Se o identificador já tiver sido consumido, a requisição deve ser rejeitada como replay.
 
 A validação criptográfica e a validação do payload devem ocorrer antes do consumo, evitando que mensagens inválidas ocupem registros de replay.
+
+A autorização de negócio continua sendo responsabilidade da aplicação. O consumo do identificador não representa autorização para executar a operação solicitada.
 
 ## 6. Falhas e concorrência
 

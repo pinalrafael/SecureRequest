@@ -160,6 +160,45 @@ Essa implementação:
 
 Para aplicações que utilizam esse armazenamento automático, recomenda-se compartilhar uma única instância de `SecureRequestProcessor` durante a execução da aplicação.
 
+#### 6.1.1. Estruturas internas
+
+A implementação utiliza duas estruturas sincronizadas:
+
+- `Dictionary<Guid, DateTimeOffset>`: mantém os identificadores consumidos e seus respectivos prazos de expiração.
+- `PriorityQueue<Guid, DateTimeOffset>`: organiza os identificadores pelo prazo de expiração, permitindo localizar a próxima entrada que precisa ser removida.
+
+As operações sobre essas estruturas são protegidas por `Lock`, garantindo atomicidade entre a verificação, a inserção e a limpeza dos registros.
+
+A limpeza consulta o elemento de menor prazo na fila e remove somente os registros cujo vencimento já foi atingido.
+
+Essa estratégia evita percorrer todo o dicionário a cada nova requisição.
+
+#### 6.1.2. Complexidade operacional
+
+| Operação | Complexidade |
+|---|---|
+| Consultar identificador no dicionário | O(1) médio |
+| Inserir identificador no dicionário | O(1) médio |
+| Inserir prazo na fila | O(log n) |
+| Consultar próximo vencimento | O(1) |
+| Remover entrada vencida da fila | O(log n) |
+
+Uma operação sem entradas expiradas apresenta custo médio de O(1) para consulta no dicionário e O(log n) para inserção na fila.
+
+Quando existem entradas expiradas, o custo adicional de limpeza depende da quantidade de registros removidos.
+
+A fila mantém uma referência adicional para cada identificador consumido, aumentando o consumo de memória em comparação com uma implementação que utiliza somente um dicionário.
+
+#### 6.1.3. Limitações
+
+- Protege apenas dentro do processo que mantém o armazenamento.
+- Não compartilha registros entre servidores ou contêineres.
+- Os registros são perdidos quando o processo é encerrado.
+- Instâncias diferentes podem aceitar o mesmo `requestId`.
+- Não oferece persistência nem coordenação distribuída.
+
+Portanto, o armazenamento em memória é adequado apenas para cenários em que essas limitações sejam aceitáveis.
+
 ### 6.2. Armazenamento distribuído
 
 Em implantação distribuída, todas as instâncias que aceitam as mesmas mensagens devem compartilhar o mesmo armazenamento.
@@ -179,6 +218,36 @@ A expiração limita o período em que uma requisição pode ser aceita, mas nã
 Replay protection também não substitui idempotência de operações de negócio.
 
 A aplicação deve definir separadamente como tratar tentativas legítimas de repetição, falhas de comunicação e reenvios de operações.
+
+### 6.4. Resultados de desempenho
+
+A implementação com `PriorityQueue` foi comparada com uma versão anterior baseada exclusivamente em `Dictionary`, que realizava uma varredura completa dos registros a cada consumo.
+
+Os benchmarks foram executados em Release, com 30 amostras por cenário e diferentes quantidades de registros previamente inseridos.
+
+Resultados observados:
+
+| Entradas | Dictionary | PriorityQueue | Produção |
+|---:|---:|---:|---:|
+| 1.000 | 0,0502 ms | 0,0026 ms | 0,0034 ms |
+| 10.000 | 0,1505 ms | 0,0039 ms | 0,0032 ms |
+| 50.000 | 0,5483 ms | 0,0045 ms | 0,0032 ms |
+
+Alocação observada por operação:
+
+| Implementação | Alocação |
+|---|---:|
+| Dictionary | 360 bytes |
+| PriorityQueue | 40 bytes |
+| Produção | 40 bytes |
+
+No cenário com 50.000 registros, a implementação de produção apresentou tempo mediano aproximadamente 171 vezes menor que a referência baseada em varredura completa.
+
+Os resultados demonstram uma redução significativa no custo de inserção e limpeza de identificadores.
+
+Esses valores representam medições de um ambiente específico de desenvolvimento e não garantem latência, throughput ou consumo de memória equivalentes em produção.
+
+Os benchmarks são sequenciais e não substituem testes de carga concorrente ou avaliações de escalabilidade.
 
 ## 7. Gerenciamento de chaves
 
