@@ -47,25 +47,41 @@ public sealed class Aes256GcmAlgorithm : ISecureRequestAlgorithm
         var ciphertext = new byte[plaintext.Length];
         var tag = new byte[TagSize];
 
-        using (var aes = new AesGcm(key.Span, TagSize))
+        var completed = false;
+
+        try
         {
-            aes.Encrypt(
-                nonce,
-                plaintext.Span,
-                ciphertext,
-                tag,
-                associatedData.Span);
-        }
-
-        IReadOnlyDictionary<string, byte[]> components =
-            new Dictionary<string, byte[]>(StringComparer.Ordinal)
+            using (var aes = new AesGcm(key.Span, TagSize))
             {
-                ["ct"] = ciphertext,
-                ["iv"] = nonce,
-                ["tag"] = tag
-            };
+                aes.Encrypt(
+                    nonce,
+                    plaintext.Span,
+                    ciphertext,
+                    tag,
+                    associatedData.Span);
+            }
 
-        return ValueTask.FromResult(components);
+            IReadOnlyDictionary<string, byte[]> components =
+                new Dictionary<string, byte[]>(StringComparer.Ordinal)
+                {
+                    ["ct"] = ciphertext,
+                    ["iv"] = nonce,
+                    ["tag"] = tag
+                };
+
+            completed = true;
+
+            return ValueTask.FromResult(components);
+        }
+        finally
+        {
+            if (!completed)
+            {
+                CryptographicOperations.ZeroMemory(nonce);
+                CryptographicOperations.ZeroMemory(ciphertext);
+                CryptographicOperations.ZeroMemory(tag);
+            }
+        }
     }
 
     /// <inheritdoc />
@@ -87,24 +103,37 @@ public sealed class Aes256GcmAlgorithm : ISecureRequestAlgorithm
         var tag = components["tag"];
 
         if (nonce.Length != NonceSize)
-            throw new CryptographicException("Invalid AES-GCM nonce size.");
+        {
+            throw new CryptographicException(
+                "Invalid AES-GCM nonce size.");
+        }
 
         if (tag.Length != TagSize)
-            throw new CryptographicException("Invalid AES-GCM tag size.");
+        {
+            throw new CryptographicException(
+                "Invalid AES-GCM tag size.");
+        }
 
         var plaintext = new byte[ciphertext.Length];
 
-        using (var aes = new AesGcm(key.Span, TagSize))
+        try
         {
+            using var aes = new AesGcm(key.Span, TagSize);
+
             aes.Decrypt(
                 nonce,
                 ciphertext,
                 tag,
                 plaintext,
                 associatedData.Span);
-        }
 
-        return ValueTask.FromResult(plaintext);
+            return ValueTask.FromResult(plaintext);
+        }
+        catch
+        {
+            CryptographicOperations.ZeroMemory(plaintext);
+            throw;
+        }
     }
 
     private static void ValidateKey(ReadOnlySpan<byte> key)

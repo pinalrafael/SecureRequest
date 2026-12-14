@@ -17,6 +17,8 @@ O identificador deve ser único dentro da configuração utilizada pelo processa
 
 A alteração de um `keyId` deve ser tratada como uma alteração de identificação da chave, mesmo quando os bytes do segredo permanecem iguais.
 
+O `keyId` não deve conter informações sensíveis nem ser utilizado como mecanismo de autenticação.
+
 ## 2. Configuração .NET
 
 A propriedade `SecureRequestOptions.Keys` contém as chaves conhecidas pelo processador.
@@ -35,11 +37,17 @@ A configuração deve garantir:
 - Intervalos de validade coerentes.
 - Ausência de modificações nos bytes das chaves enquanto o processador estiver em utilização.
 
+A implementação deve preservar uma cópia consistente do material criptográfico utilizado pelo processador, evitando que alterações externas na configuração modifiquem silenciosamente o comportamento de operações em andamento.
+
 Para criptografar, deve existir exatamente uma chave válida no instante da operação.
 
 A seleção da chave deve considerar os limites de validade configurados.
 
 Não deve haver seleção aleatória entre chaves nem fallback silencioso para outro segredo.
+
+Para descriptografar, a chave deve ser identificada conforme as regras do envelope e da configuração local, respeitando também sua validade no instante de criação da mensagem.
+
+A configuração deve diferenciar claramente a chave destinada à emissão de novas mensagens das chaves mantidas para aceitação de mensagens anteriores.
 
 ## 3. Validade das chaves
 
@@ -60,6 +68,12 @@ A validade da chave e a validade de uma mensagem são controles diferentes:
 - A validade da mensagem é determinada pelas regras de timestamp e `RequestLifetime` do protocolo.
 
 Uma chave antiga pode precisar continuar disponível para descriptografar mensagens emitidas antes da rotação, desde que ainda esteja dentro das condições de aceitação.
+
+A política de validade deve considerar a janela máxima de aceitação das mensagens, incluindo o `RequestLifetime` e o `AllowedClockSkew`.
+
+Não se deve presumir que uma chave expirada possa ser utilizada indefinidamente apenas porque a mensagem foi criada durante seu período de validade.
+
+As regras de aceitação devem ser aplicadas de maneira consistente por todas as implementações interoperáveis.
 
 ## 4. Rotação de chaves
 
@@ -82,8 +96,15 @@ A política operacional deve definir:
 - Como revogar uma chave comprometida.
 - Como coordenar a rotação com a validade máxima das mensagens.
 - Como sincronizar a alteração entre todas as instâncias envolvidas.
+- Como identificar a chave ativa para emissão de novas mensagens.
 
 A sobreposição não deve permitir que duas chaves sejam simultaneamente selecionadas para criptografia no mesmo instante.
+
+A existência de múltiplas chaves válidas deve ser acompanhada de uma estratégia explícita de seleção da chave de emissão.
+
+A chave anterior deve permanecer disponível somente pelo período necessário à aceitação de mensagens emitidas anteriormente.
+
+A rotação de uma chave não altera automaticamente mensagens já emitidas e não invalida dados que tenham sido previamente descriptografados.
 
 ## 5. Revogação
 
@@ -96,10 +117,15 @@ A revogação deve incluir:
 - Distribuir a configuração atualizada para todas as instâncias.
 - Investigar mensagens potencialmente comprometidas.
 - Avaliar a necessidade de gerar e distribuir uma nova chave.
+- Verificar se existem dados ou sistemas que ainda dependem da chave comprometida.
 
 A remoção de uma chave da configuração impede sua seleção pelo processador, mas não invalida automaticamente mensagens já descriptografadas ou dados previamente obtidos.
 
 A política de revogação deve considerar que uma chave compartilhada entre vários clientes não permite identificar individualmente qual deles produziu determinada mensagem.
+
+A revogação deve ser tratada como uma alteração operacional coordenada. Instâncias que continuem utilizando configurações antigas podem continuar aceitando uma chave que deveria estar revogada.
+
+Em caso de comprometimento, a simples rotação não recupera a confidencialidade de mensagens que já tenham sido expostas ao detentor da chave anterior.
 
 ## 6. Armazenamento e distribuição
 
@@ -121,6 +147,12 @@ O acesso aos segredos deve ser limitado às aplicações e aos processos que rea
 
 Sempre que possível, prefira mecanismos que permitam rotação e revogação sem expor os segredos em texto simples durante operações administrativas.
 
+As aplicações devem evitar manter cópias desnecessárias do material criptográfico em memória.
+
+A limpeza de buffers temporários é uma medida de redução de exposição, mas não garante a remoção de todas as cópias existentes no ambiente de execução.
+
+A biblioteca não substitui a infraestrutura responsável pelo armazenamento seguro, provisionamento, distribuição, rotação e revogação das chaves.
+
 ## 7. Requisitos criptográficos
 
 O segredo deve possuir tamanho e características compatíveis com o algoritmo configurado.
@@ -135,7 +167,11 @@ Para o perfil AES-256-GCM:
 
 A reutilização de nonce com a mesma chave AES-GCM compromete as garantias de segurança do algoritmo.
 
-A rotação deve considerar também o volume de mensagens processadas e a política de geração de nonces.
+A implementação inicial utiliza geração aleatória de nonce de 96 bits.
+
+A rotação deve considerar também o volume de mensagens processadas, a estratégia de geração de nonces e a quantidade acumulada de operações realizadas com cada chave.
+
+O gerenciamento de chaves deve considerar as propriedades específicas do algoritmo selecionado. Os requisitos do AES-256-GCM não devem ser tratados como requisitos universais de todos os provedores personalizados.
 
 ## 8. Limites de confiança
 
@@ -154,6 +190,10 @@ Quando vários clientes compartilham a mesma chave, o servidor não consegue dis
 
 Para aplicações que exigem identidade individual, devem ser utilizados mecanismos adicionais de autenticação e autorização.
 
+O compartilhamento de uma chave simétrica entre múltiplos participantes amplia o impacto potencial de seu comprometimento.
+
+A arquitetura de distribuição deve considerar o nível de confiança atribuído a cada participante e limitar o compartilhamento de segredos sempre que possível.
+
 ## 9. Interoperabilidade
 
 Todas as implementações devem compartilhar configurações compatíveis quanto a:
@@ -165,10 +205,13 @@ Todas as implementações devem compartilhar configurações compatíveis quanto
 - Política de rotação.
 - Regras de revogação.
 - Codificação e interpretação do `keyId`.
+- Critérios de seleção das chaves para criptografia e descriptografia.
 
 O identificador da chave não deve ser utilizado para inferir ou selecionar automaticamente o algoritmo criptográfico.
 
 As aplicações devem estar configuradas previamente com perfis compatíveis. Não deve existir tentativa automática de algoritmos alternativos.
+
+As implementações devem respeitar as mesmas regras de validade e aceitação de mensagens, evitando que uma aplicação aceite uma chave que outra já considera expirada ou revogada.
 
 ## 10. Referências relacionadas
 

@@ -190,6 +190,8 @@ public sealed class SecureRequestProcessor
                 associatedDataBuffer,
                 cancellationToken);
 
+            cancellationToken.ThrowIfCancellationRequested();
+
             IReadOnlyDictionary<string, byte[]> components;
 
             try
@@ -304,6 +306,21 @@ public sealed class SecureRequestProcessor
                 "The envelope version is not supported.");
         }
 
+        // Enforce the external key identifier policy before key selection.
+        if (_options.IncludeKeyId && string.IsNullOrEmpty(envelope.KeyId))
+        {
+            return Failure<TData>(
+                SecureRequestErrorCode.InvalidEnvelope,
+                "The envelope key identifier is required.");
+        }
+
+        if (!_options.IncludeKeyId && envelope.KeyId is not null)
+        {
+            return Failure<TData>(
+                SecureRequestErrorCode.InvalidEnvelope,
+                "The envelope must not contain an external key identifier.");
+        }
+
         IReadOnlyDictionary<string, byte[]> components;
 
         try
@@ -339,6 +356,8 @@ public sealed class SecureRequestProcessor
         byte[]? decryptedPlaintext = null;
         byte[]? plaintextBuffer = null;
 
+        SecureRequestPayload<TData>? payload;
+
         try
         {
             try
@@ -356,6 +375,8 @@ public sealed class SecureRequestProcessor
                     "The request authentication failed.");
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
+
             if (decryptedPlaintext is null)
             {
                 return Failure<TData>(
@@ -365,35 +386,38 @@ public sealed class SecureRequestProcessor
 
             // Isolate the plaintext from the algorithm's returned buffer.
             plaintextBuffer = decryptedPlaintext.ToArray();
+
+            cancellationToken.ThrowIfCancellationRequested();
+
+            try
+            {
+                payload = SecureRequestJson
+                    .Deserialize<SecureRequestPayload<TData>>(
+                        plaintextBuffer);
+            }
+            catch (JsonException)
+            {
+                return Failure<TData>(
+                    SecureRequestErrorCode.InvalidPayload,
+                    "The request payload is invalid.");
+            }
+            catch (NotSupportedException)
+            {
+                return Failure<TData>(
+                    SecureRequestErrorCode.InvalidPayload,
+                    "The request payload type is not supported.");
+            }
         }
         finally
         {
+            if (decryptedPlaintext is not null)
+                CryptographicOperations.ZeroMemory(decryptedPlaintext);
+
+            if (plaintextBuffer is not null)
+                CryptographicOperations.ZeroMemory(plaintextBuffer);
+
             CryptographicOperations.ZeroMemory(keyBuffer);
             CryptographicOperations.ZeroMemory(associatedDataBuffer);
-        }
-
-        SecureRequestPayload<TData>? payload;
-
-        try
-        {
-            payload = SecureRequestJson
-                .Deserialize<SecureRequestPayload<TData>>(plaintextBuffer);
-        }
-        catch (JsonException)
-        {
-            return Failure<TData>(
-                SecureRequestErrorCode.InvalidPayload,
-                "The request payload is invalid.");
-        }
-        catch (NotSupportedException)
-        {
-            return Failure<TData>(
-                SecureRequestErrorCode.InvalidPayload,
-                "The request payload type is not supported.");
-        }
-        finally
-        {
-            CryptographicOperations.ZeroMemory(plaintextBuffer);
         }
 
         if (payload is null ||
@@ -584,28 +608,38 @@ public sealed class SecureRequestProcessor
         var copiedComponents = new Dictionary<string, byte[]>(
             StringComparer.Ordinal);
 
-        foreach (var component in components)
+        try
         {
-            if (component.Key is null ||
-                component.Value is null ||
-                !expectedNames.Contains(component.Key) ||
-                !copiedComponents.TryAdd(
-                    component.Key,
-                    component.Value.ToArray()))
+            foreach (var component in components)
+            {
+                if (component.Key is null ||
+                    component.Value is null ||
+                    !expectedNames.Contains(component.Key) ||
+                    !copiedComponents.TryAdd(
+                        component.Key,
+                        component.Value.ToArray()))
+                {
+                    throw new FormatException(
+                        "The algorithm components are invalid.");
+                }
+            }
+
+            if (copiedComponents.Count != expectedNames.Count ||
+                expectedNames.Any(name => !copiedComponents.ContainsKey(name)))
             {
                 throw new FormatException(
                     "The algorithm components are invalid.");
             }
-        }
 
-        if (copiedComponents.Count != expectedNames.Count ||
-            expectedNames.Any(name => !copiedComponents.ContainsKey(name)))
+            return copiedComponents;
+        }
+        catch
         {
-            throw new FormatException(
-                "The algorithm components are invalid.");
-        }
+            foreach (var value in copiedComponents.Values)
+                CryptographicOperations.ZeroMemory(value);
 
-        return copiedComponents;
+            throw;
+        }
     }
 
     /// <summary>
@@ -710,6 +744,14 @@ public sealed class SecureRequestProcessor
         {
             throw new ArgumentException(
                 "The key configuration is invalid.",
+                nameof(options));
+        }
+
+        if (options.Algorithm == SecureRequestAlgorithmType.Aes256Gcm &&
+            options.Keys.Any(key => key.Value.Length != 32))
+        {
+            throw new ArgumentException(
+                "AES-256-GCM requires all configured keys to contain exactly 32 bytes.",
                 nameof(options));
         }
 

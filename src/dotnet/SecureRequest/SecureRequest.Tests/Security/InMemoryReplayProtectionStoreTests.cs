@@ -229,6 +229,36 @@ public sealed class InMemoryReplayProtectionStoreTests
     }
 
     [Fact]
+    public async Task TryConsumeAsync_WhenCanceled_ShouldNotConsumeRequestId()
+    {
+        // Arrange
+        var store = new InMemoryReplayProtectionStore();
+        var requestId = Guid.NewGuid();
+        var expiresAt = DateTimeOffset.UtcNow.AddMinutes(5);
+
+        using var cancellationTokenSource = new CancellationTokenSource();
+
+        cancellationTokenSource.Cancel();
+
+        // Act
+        var action = async () =>
+            await store.TryConsumeAsync(
+                requestId,
+                expiresAt,
+                cancellationTokenSource.Token);
+
+        // Assert
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(action);
+
+        // The canceled operation must not register the request identifier.
+        var subsequentResult = await store.TryConsumeAsync(
+            requestId,
+            expiresAt);
+
+        Assert.True(subsequentResult);
+    }
+
+    [Fact]
     public async Task TryConsumeAsync_WithEmptyRequestId_ShouldThrowArgumentException()
     {
         // Arrange

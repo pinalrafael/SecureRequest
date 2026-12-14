@@ -38,8 +38,37 @@ Alterações relevantes do SecureRequest serão registradas neste arquivo.
 - Implementação da possibilidade de injetar armazenamento externo por meio de `IReplayProtectionStore`.
 - Implementação do suporte a provedores criptográficos personalizados.
 - Definição dos resultados e códigos de erro por meio de `SecureRequestResult<TData>` e `SecureRequestErrorCode`.
+- Implementação de validação dos componentes AES-GCM, incluindo quantidade, nomes e tamanhos esperados.
+- Implementação de limpeza dos buffers temporários de criptografia em caso de falha.
+- Implementação de limpeza do buffer de plaintext quando a descriptografia ou autenticação falha.
+- Preservação do contrato de componentes `ct`, `iv` e `tag`.
+- Utilização de nonce aleatório de 96 bits e tag de autenticação de 128 bits no perfil AES-256-GCM.
 - Ampliação dos testes automatizados para cenários de expiração, ordenação diferente entre inserção e vencimento e remoção de múltiplas entradas expiradas.
-- Execução de testes automatizados da implementação .NET: último resultado registrado de 156 aprovados, 0 falhas e 0 ignorados.
+
+### Testes automatizados
+
+- Ampliação da cobertura de testes da implementação AES-256-GCM.
+- Inclusão de testes de criptografia e descriptografia com preservação do conteúdo original.
+- Validação dos nomes e tamanhos dos componentes criptográficos.
+- Verificação da geração de nonces distintos em operações independentes.
+- Testes de integridade para ciphertext, nonce, tag e Associated Authenticated Data (AAD).
+- Testes de rejeição de chaves, componentes e parâmetros inválidos.
+- Testes de cancelamento das operações criptográficas.
+- Testes com payloads vazios, binários e de 1 MB.
+- Testes de concorrência com operações simultâneas de criptografia e descriptografia.
+- Validação do isolamento entre mensagens e contextos de AAD em operações concorrentes.
+- Validação da implementação em configurações Debug e Release.
+
+Resultado da suíte automatizada .NET:
+
+| Configuração | Total | Aprovados | Falhas | Ignorados |
+|---|---:|---:|---:|---:|
+| Debug | 227 | 227 | 0 | 0 |
+| Release | 227 | 227 | 0 | 0 |
+
+Compilação isolada da biblioteca em Release concluída com sucesso.
+
+Os resultados representam as execuções realizadas no ambiente de desenvolvimento e não substituem testes de carga, análise criptográfica ou auditoria independente.
 
 ### Benchmarks
 
@@ -77,6 +106,9 @@ Os resultados representam os cenários sequenciais avaliados e não devem ser in
 - Atualização da documentação de criptografia, envelope e gerenciamento de chaves.
 - Atualização da documentação de proteção contra replay, incluindo a estrutura de expiração baseada em `PriorityQueue`.
 - Atualização do catálogo de códigos de erro.
+- Detalhamento do perfil AES-256-GCM, incluindo parâmetros criptográficos, componentes, nonce, AAD e processos de criptografia e descriptografia.
+- Documentação das recomendações de concorrência, proteção de buffers e tratamento de falhas criptográficas.
+- Inclusão de orientações sobre testes criptográficos e interoperabilidade.
 - Alinhamento dos documentos com a arquitetura atual da implementação .NET.
 - Registro dos resultados dos benchmarks e das limitações da implementação em memória.
 

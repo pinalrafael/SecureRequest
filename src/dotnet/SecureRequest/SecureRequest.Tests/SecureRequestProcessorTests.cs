@@ -1,6 +1,5 @@
 ﻿
 using System.Collections.Concurrent;
-using System.Text.Json;
 using SecureRequest;
 using SecureRequest.Abstractions;
 using SecureRequest.Configuration;
@@ -17,18 +16,18 @@ public sealed class SecureRequestProcessorTests
             .ToArray();
 
     private static SecureRequestOptions CreateOptions(
-    bool includeKeyId = true,
-    params SecureRequestKey[]? keys)
+        bool includeKeyId = true,
+        params SecureRequestKey[]? keys)
     {
         var configuredKeys = keys is { Length: > 0 }
             ? keys.ToList()
             : new List<SecureRequestKey>
             {
-            new()
-            {
-                Id = "KEY_TEST",
-                Value = TestKey.ToArray()
-            }
+                new()
+                {
+                    Id = "KEY_TEST",
+                    Value = TestKey.ToArray()
+                }
             };
 
         return new SecureRequestOptions
@@ -52,7 +51,6 @@ public sealed class SecureRequestProcessorTests
     [Fact]
     public async Task EncryptAndDecrypt_ShouldPreserveApplicationData()
     {
-        // Arrange
         var options = CreateOptions();
         var processor = CreateProcessor(options);
 
@@ -63,7 +61,6 @@ public sealed class SecureRequestProcessorTests
             IncludeInactive = true
         };
 
-        // Act
         var encrypted = await processor.EncryptAsync(originalData);
 
         Assert.True(encrypted.IsSuccess);
@@ -72,7 +69,6 @@ public sealed class SecureRequestProcessorTests
         var decrypted = await processor.DecryptAsync<TestRequestData>(
             encrypted.Data!);
 
-        // Assert
         Assert.True(decrypted.IsSuccess);
         Assert.Equal(SecureRequestErrorCode.None, decrypted.ErrorCode);
 
@@ -87,7 +83,6 @@ public sealed class SecureRequestProcessorTests
     [Fact]
     public async Task EncryptAndDecrypt_ShouldPreserveMetadata()
     {
-        // Arrange
         var processor = CreateProcessor(CreateOptions());
 
         var data = new TestRequestData
@@ -103,7 +98,6 @@ public sealed class SecureRequestProcessorTests
             AppVersion = "1.0.0"
         };
 
-        // Act
         var encrypted = await processor.EncryptAsync(data, metadata);
 
         Assert.True(encrypted.IsSuccess);
@@ -111,18 +105,13 @@ public sealed class SecureRequestProcessorTests
         var decrypted = await processor.DecryptAsync<TestRequestData>(
             encrypted.Data!);
 
-        // Assert
         Assert.True(decrypted.IsSuccess);
         Assert.NotNull(decrypted.Data);
-
-        // Meta is part of the encrypted payload. This test verifies
-        // the metadata through the serialized payload in a later test.
     }
 
     [Fact]
     public async Task EncryptAndDecrypt_WithoutMetadata_ShouldSucceed()
     {
-        // Arrange
         var processor = CreateProcessor(CreateOptions());
 
         var data = new TestRequestData
@@ -131,7 +120,6 @@ public sealed class SecureRequestProcessorTests
             UserId = 456
         };
 
-        // Act
         var encrypted = await processor.EncryptAsync(data);
 
         Assert.True(encrypted.IsSuccess);
@@ -139,7 +127,6 @@ public sealed class SecureRequestProcessorTests
         var decrypted = await processor.DecryptAsync<TestRequestData>(
             encrypted.Data!);
 
-        // Assert
         Assert.True(decrypted.IsSuccess);
         Assert.NotNull(decrypted.Data);
         Assert.Equal(data.Action, decrypted.Data.Action);
@@ -149,7 +136,6 @@ public sealed class SecureRequestProcessorTests
     [Fact]
     public async Task EncryptAndDecrypt_WithoutExternalKeyId_ShouldSucceed()
     {
-        // Arrange
         var options = CreateOptions(includeKeyId: false);
         var processor = CreateProcessor(options);
 
@@ -159,7 +145,6 @@ public sealed class SecureRequestProcessorTests
             UserId = 789
         };
 
-        // Act
         var encrypted = await processor.EncryptAsync(data);
 
         Assert.True(encrypted.IsSuccess);
@@ -167,7 +152,6 @@ public sealed class SecureRequestProcessorTests
         var decrypted = await processor.DecryptAsync<TestRequestData>(
             encrypted.Data!);
 
-        // Assert
         Assert.True(decrypted.IsSuccess);
         Assert.NotNull(decrypted.Data);
         Assert.Equal(data.Action, decrypted.Data.Action);
@@ -177,7 +161,6 @@ public sealed class SecureRequestProcessorTests
     [Fact]
     public async Task EncryptAndDecrypt_WithMultipleKeys_ShouldUseCorrectKey()
     {
-        // Arrange
         var firstKey = new SecureRequestKey
         {
             Id = "KEY_OLD",
@@ -205,7 +188,6 @@ public sealed class SecureRequestProcessorTests
             UserId = 321
         };
 
-        // Act
         var encrypted = await processor.EncryptAsync(data);
 
         Assert.True(encrypted.IsSuccess);
@@ -213,7 +195,6 @@ public sealed class SecureRequestProcessorTests
         var decrypted = await processor.DecryptAsync<TestRequestData>(
             encrypted.Data!);
 
-        // Assert
         Assert.True(decrypted.IsSuccess);
         Assert.NotNull(decrypted.Data);
         Assert.Equal(data.UserId, decrypted.Data.UserId);
@@ -222,7 +203,6 @@ public sealed class SecureRequestProcessorTests
     [Fact]
     public void Constructor_WithMultipleKeysAndNoExternalKeyId_ShouldThrow()
     {
-        // Arrange
         var firstKey = new SecureRequestKey
         {
             Id = "KEY_1",
@@ -240,11 +220,9 @@ public sealed class SecureRequestProcessorTests
             firstKey,
             secondKey);
 
-        // Act
         var exception = Assert.Throws<ArgumentException>(
             () => CreateProcessor(options));
 
-        // Assert
         Assert.Contains(
             "external key identifier",
             exception.Message,
@@ -254,7 +232,6 @@ public sealed class SecureRequestProcessorTests
     [Fact]
     public async Task EncryptAndDecrypt_ShouldGenerateDifferentEnvelopes()
     {
-        // Arrange
         var processor = CreateProcessor(CreateOptions());
 
         var data = new TestRequestData
@@ -263,11 +240,9 @@ public sealed class SecureRequestProcessorTests
             UserId = 123
         };
 
-        // Act
         var first = await processor.EncryptAsync(data);
         var second = await processor.EncryptAsync(data);
 
-        // Assert
         Assert.True(first.IsSuccess);
         Assert.True(second.IsSuccess);
 
@@ -277,17 +252,243 @@ public sealed class SecureRequestProcessorTests
     [Fact]
     public async Task Decrypt_ShouldRejectEmptyEnvelope()
     {
-        // Arrange
         var processor = CreateProcessor(CreateOptions());
 
-        // Act
         var result = await processor.DecryptAsync<TestRequestData>("");
 
-        // Assert
         Assert.False(result.IsSuccess);
         Assert.Equal(
             SecureRequestErrorCode.InvalidEnvelope,
             result.ErrorCode);
+    }
+
+    [Fact]
+    public void Constructor_WithDuplicateKeyIds_ShouldThrow()
+    {
+        var firstKey = new SecureRequestKey
+        {
+            Id = "KEY_DUPLICATE",
+            Value = Enumerable.Repeat((byte)0x11, 32).ToArray()
+        };
+
+        var secondKey = new SecureRequestKey
+        {
+            Id = "KEY_DUPLICATE",
+            Value = Enumerable.Repeat((byte)0x22, 32).ToArray()
+        };
+
+        var options = CreateOptions(
+            includeKeyId: true,
+            firstKey,
+            secondKey);
+
+        var exception = Assert.Throws<ArgumentException>(
+            () => CreateProcessor(options));
+
+        Assert.Contains(
+            "unique",
+            exception.Message,
+            StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("KEY WITH SPACE")]
+    [InlineData("KEY@INVALID")]
+    [InlineData("CHAVE_Á")]
+    public void Constructor_WithInvalidKeyIdCharacters_ShouldThrow(
+        string keyId)
+    {
+        var key = new SecureRequestKey
+        {
+            Id = keyId,
+            Value = TestKey.ToArray()
+        };
+
+        var options = CreateOptions(keys: [key]);
+
+        var exception = Assert.Throws<ArgumentException>(
+            () => CreateProcessor(options));
+
+        Assert.Contains(
+            "identifier is invalid",
+            exception.Message,
+            StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Constructor_WithEmptyKeyId_ShouldThrow()
+    {
+        var key = new SecureRequestKey
+        {
+            Id = "",
+            Value = TestKey.ToArray()
+        };
+
+        var options = CreateOptions(keys: [key]);
+
+        var exception = Assert.Throws<ArgumentException>(
+            () => CreateProcessor(options));
+
+        Assert.Contains(
+            "key configuration is invalid",
+            exception.Message,
+            StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Constructor_WithEmptyKeyValue_ShouldThrow()
+    {
+        var key = new SecureRequestKey
+        {
+            Id = "KEY_EMPTY",
+            Value = []
+        };
+
+        var options = CreateOptions(keys: [key]);
+
+        var exception = Assert.Throws<ArgumentException>(
+            () => CreateProcessor(options));
+
+        Assert.Contains(
+            "key configuration is invalid",
+            exception.Message,
+            StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Constructor_WithInvalidKeyValidityInterval_ShouldThrow()
+    {
+        var key = new SecureRequestKey
+        {
+            Id = "KEY_INVALID_INTERVAL",
+            Value = TestKey.ToArray(),
+            ValidFrom = DateTimeOffset.UtcNow.AddHours(1),
+            ValidUntil = DateTimeOffset.UtcNow
+        };
+
+        var options = CreateOptions(keys: [key]);
+
+        var exception = Assert.Throws<ArgumentException>(
+            () => CreateProcessor(options));
+
+        Assert.Contains(
+            "validity interval",
+            exception.Message,
+            StringComparison.OrdinalIgnoreCase);
+    }
+
+
+    [Fact]
+    public void Constructor_WithUnsupportedAlgorithm_ShouldThrow()
+    {
+        var options = CreateOptions();
+        options.Algorithm = (SecureRequestAlgorithmType)999;
+
+        Assert.Throws<ArgumentException>(
+            () => CreateProcessor(options));
+    }
+
+    [Fact]
+    public void Constructor_WithUnsupportedEnvelopeFormat_ShouldThrow()
+    {
+        var options = CreateOptions();
+        options.EnvelopeFormat = (EnvelopeFormatType)999;
+
+        Assert.Throws<ArgumentException>(
+            () => CreateProcessor(options));
+    }
+
+    [Fact]
+    public void Constructor_WithUnsupportedEnvelopeAuthentication_ShouldThrow()
+    {
+        var options = CreateOptions();
+        options.EnvelopeAuthentication =
+            (EnvelopeAuthenticationType)999;
+
+        Assert.Throws<ArgumentException>(
+            () => CreateProcessor(options));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void Constructor_WithInvalidRequestLifetime_ShouldThrow(
+        int minutes)
+    {
+        var options = CreateOptions();
+        options.RequestLifetime = TimeSpan.FromMinutes(minutes);
+
+        Assert.Throws<ArgumentException>(
+            () => CreateProcessor(options));
+    }
+
+    [Fact]
+    public void Constructor_WithNegativeAllowedClockSkew_ShouldThrow()
+    {
+        var options = CreateOptions();
+        options.AllowedClockSkew = TimeSpan.FromSeconds(-1);
+
+        Assert.Throws<ArgumentException>(
+            () => CreateProcessor(options));
+    }
+
+    [Fact]
+    public void Constructor_WithEmptyKeys_ShouldThrow()
+    {
+        var options = CreateOptions();
+        options.Keys = [];
+
+        Assert.Throws<ArgumentException>(
+            () => CreateProcessor(options));
+    }
+
+
+    [Theory]
+    [InlineData(EnvelopeAuthenticationType.Aad)]
+    [InlineData(EnvelopeAuthenticationType.Algorithm)]
+    public void Constructor_WithAes256GcmAndSupportedAuthentication_ShouldSucceed(
+        EnvelopeAuthenticationType authentication)
+    {
+        var options = CreateOptions();
+        options.Algorithm = SecureRequestAlgorithmType.Aes256Gcm;
+        options.EnvelopeAuthentication = authentication;
+
+        var processor = CreateProcessor(options);
+
+        Assert.NotNull(processor);
+    }
+
+    [Fact]
+    public void Constructor_WithCustomAlgorithmAndNoImplementation_ShouldThrow()
+    {
+        var options = CreateOptions();
+        options.Algorithm = SecureRequestAlgorithmType.Custom;
+
+        var exception = Assert.Throws<ArgumentException>(
+            () => CreateProcessor(options));
+
+        Assert.Contains(
+            "custom algorithm implementation is required",
+            exception.Message,
+            StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData(EnvelopeAuthenticationType.Aad)]
+    [InlineData(EnvelopeAuthenticationType.Algorithm)]
+    public void Constructor_WithCustomAlgorithmAndSupportedAuthentication_ShouldSucceed(
+        EnvelopeAuthenticationType authentication)
+    {
+        var options = CreateOptions();
+        options.Algorithm = SecureRequestAlgorithmType.Custom;
+        options.EnvelopeAuthentication = authentication;
+
+        var processor = new SecureRequestProcessor(
+            options,
+            customAlgorithm: new TestCustomAlgorithm(),
+            replayStore: new TestReplayProtectionStore());
+
+        Assert.NotNull(processor);
     }
 
     private sealed class TestRequestData
@@ -326,4 +527,40 @@ public sealed class SecureRequestProcessorTests
                 _requests.TryAdd(requestId, expiresAt));
         }
     }
+
+
+    private sealed class TestCustomAlgorithm : ISecureRequestAlgorithm
+    {
+        public IReadOnlyCollection<string> ComponentNames { get; } =
+            ["data"];
+
+        public ValueTask<IReadOnlyDictionary<string, byte[]>> EncryptAsync(
+            ReadOnlyMemory<byte> plaintext,
+            ReadOnlyMemory<byte> key,
+            ReadOnlyMemory<byte> associatedData,
+            CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            IReadOnlyDictionary<string, byte[]> components =
+                new Dictionary<string, byte[]>
+                {
+                    ["data"] = plaintext.ToArray()
+                };
+
+            return ValueTask.FromResult(components);
+        }
+
+        public ValueTask<byte[]> DecryptAsync(
+            IReadOnlyDictionary<string, byte[]> components,
+            ReadOnlyMemory<byte> key,
+            ReadOnlyMemory<byte> associatedData,
+            CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            return ValueTask.FromResult(components["data"].ToArray());
+        }
+    }
+
 }
